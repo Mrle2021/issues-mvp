@@ -128,3 +128,56 @@ class IssueProxy implements Issue {
   severity!: Severity; description!: string; updatedAt!: string; createdAt!: string; 
   timeline!: TimelineEvent[]; attachments!: Attachment[];
 }
+
+import { getSupabaseClient } from "./supabaseClient";
+
+type ActionType = "SUBMIT_FIX" | "REVIEW_PASS" | "REVIEW_REJECT";
+
+function nextStatus(action: ActionType) {
+  if (action === "SUBMIT_FIX") return "TO_REVIEW";
+  if (action === "REVIEW_PASS") return "CLOSED";
+  if (action === "REVIEW_REJECT") return "TO_FIX";
+  return null;
+}
+
+/**
+ * Supabase 实验性状态流转：目前尚未接入页面。
+ * 操作日志与状态更新是两次独立请求，并非数据库原子事务。
+ * 正式使用前应通过数据库事务/RPC实现一致性及鉴权。
+ */
+export async function transitionIssue(params: {
+  issueId: string;
+  actionType: ActionType;
+  comment?: string;
+  actorName?: string;
+}) {
+  const { issueId, actionType, comment, actorName } = params;
+  const supabase = getSupabaseClient();
+
+  // 1) 写入动作
+  const { data: action, error: e1 } = await supabase
+    .from("issue_actions")
+    .insert({
+      issue_id: issueId,
+      action_type: actionType,
+      comment: comment || "",
+      actor_name: actorName || "unknown",
+    })
+    .select("*")
+    .single();
+
+  if (e1) throw e1;
+
+  // 2) 更新状态
+  const ns = nextStatus(actionType);
+  if (ns) {
+    const { error: e2 } = await supabase
+      .from("issues")
+      .update({ status: ns })
+      .eq("id", issueId);
+
+    if (e2) throw e2;
+  }
+
+  return action;
+}
